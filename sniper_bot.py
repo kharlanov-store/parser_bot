@@ -72,17 +72,30 @@ def parse_kufar_ad(ad):
     return {"id": aid, "title": ad.get("subject", "Без названия"), "price": p_str, "extra": extra, "url": ad.get("ad_link", f"https://kufar.by{aid}"), "photo": photo}
 
 async def fetch_kufar(url):
-    headers = {"User-Agent": "okhttp/4.11.0", "Accept": "application/json", "Accept-Language": "ru-RU,ru;q=0.9", "X-App-Name": "Kufar", "X-Platform": "android"}
+    api_headers = {"User-Agent": "okhttp/4.11.0", "Accept": "application/json", "Accept-Language": "ru-RU,ru;q=0.9", "X-App-Name": "Kufar", "X-Platform": "android"}
+    web_headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 Chrome/124.0.0.0 Mobile Safari/537.36", "Accept-Language": "ru-RU,ru;q=0.9"}
     try:
-        async with AsyncSession() as ms:
-            r = await ms.get(build_kufar_api(url), headers=headers, timeout=15)
-        if r.status_code != 200 or not r.text.strip().startswith("{"):
-            return []
-        items = [parse_kufar_ad(ad) for ad in r.json().get("ads", [])]
-        return [x for x in items if x]
+        async with AsyncSession(impersonate="chrome124") as s:
+            r = await s.get(build_kufar_api(url), headers=api_headers, timeout=15)
+            if r.status_code == 200 and r.text.strip().startswith("{"):
+                ads = r.json().get("ads", [])
+                items = [parse_kufar_ad(ad) for ad in ads]
+                res = [x for x in items if x]
+                if res:
+                    return res
+            hr = await s.get(url, headers=web_headers, timeout=15)
+            m = __import__("re").search(r'<script id="__NEXT_DATA__" type="application/json">(.*?)</script>', hr.text)
+            if m:
+                data = json.loads(m.group(1))
+                listing = data.get("props", {}).get("initialState", {}).get("listing", {})
+                ads = listing.get("ads", []) if isinstance(listing, dict) else []
+                items = [parse_kufar_ad(ad) for ad in ads]
+                return [x for x in items if x]
+        return []
     except Exception as e:
         logging.error(f"Kufar err: {e}")
         return []
+
 async def fetch_vinted(session, url):
     try:
         if "vinted.pl" not in str(session.cookies):
