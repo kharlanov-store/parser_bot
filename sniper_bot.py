@@ -1,4 +1,4 @@
-import asyncio, json, logging, os, random, re
+import asyncio, json, logging, os, random
 from urllib.parse import urlparse, parse_qs, urlencode
 from aiogram import Bot, Dispatcher, F
 from aiogram.filters import CommandStart
@@ -26,10 +26,7 @@ class AddSearch(StatesGroup):
 
 def main_kb():
     return ReplyKeyboardMarkup(
-        keyboard=[
-            [KeyboardButton(text="➕ Добавить поиск")],
-            [KeyboardButton(text="📋 Мои поиски"), KeyboardButton(text="❌ Удалить поиск")]
-        ],
+        keyboard=[[KeyboardButton(text="➕ Добавить поиск")], [KeyboardButton(text="📋 Мои поиски"), KeyboardButton(text="❌ Удалить поиск")]],
         resize_keyboard=True,
         is_persistent=True
     )
@@ -61,39 +58,31 @@ def build_kufar_api(url):
             api[k] = ",".join(v)
     return f"https://kufar.by?{urlencode(api)}"
 
-async def fetch_kufar(session, url):
-    api_url = build_kufar_api(url)
-    headers = {
-        "User-Agent": "okhttp/4.11.0",
-        "Accept": "application/json",
-        "Accept-Language": "ru-RU,ru;q=0.9",
-        "X-App-Name": "Kufar",
-        "X-Platform": "android"
-    }
+def parse_kufar_ad(ad):
+    if not isinstance(ad, dict) or ad.get("company_ad"):
+        return None
+    paid = ad.get("paid_services") or {}
+    if isinstance(paid, dict) and (paid.get("halva") or paid.get("poleposition")):
+        return None
+    aid = str(ad.get("ad_id"))
+    pb = str(ad.get("price_byn", "0"))
+    p_str = f"{int(pb)/100:.2f} BYN" if pb.isdigit() and int(pb) > 0 else "Договорная"
+    extra = next((str(pr["vl"]) for pr in (ad.get("ad_parameters") or []) if isinstance(pr, dict) and pr.get("p") in ("size", "clothing_size", "shoes_size", "mobile_phone_memory", "condition") and pr.get("vl")), "")
+    photo = next((f"https://kufar.by{img['path']}" for img in (ad.get("images") or []) if isinstance(img, dict) and img.get("path")), None)
+    return {"id": aid, "title": ad.get("subject", "Без названия"), "price": p_str, "extra": extra, "url": ad.get("ad_link", f"https://kufar.by{aid}"), "photo": photo}
+
+async def fetch_kufar(url):
+    headers = {"User-Agent": "okhttp/4.11.0", "Accept": "application/json", "Accept-Language": "ru-RU,ru;q=0.9", "X-App-Name": "Kufar", "X-Platform": "android"}
     try:
         async with AsyncSession() as ms:
-            r = await ms.get(api_url, headers=headers, timeout=15)
+            r = await ms.get(build_kufar_api(url), headers=headers, timeout=15)
         if r.status_code != 200 or not r.text.strip().startswith("{"):
             return []
-        ads = r.json().get("ads", [])
-        res = []
-        for ad in ads:
-            if not isinstance(ad, dict) or ad.get("company_ad"):
-                continue
-            paid = ad.get("paid_services") or {}
-            if isinstance(paid, dict) and (paid.get("halva") or paid.get("poleposition")):
-                continue
-            aid = str(ad.get("ad_id"))
-            pb = str(ad.get("price_byn", "0"))
-            p_str = f"{int(pb)/100:.2f} BYN" if pb.isdigit() and int(pb) > 0 else "Договорная"
-            extra = next((str(pr["vl"]) for pr in (ad.get("ad_parameters") or []) if isinstance(pr, dict) and pr.get("p") in ("size", "clothing_size", "shoes_size", "mobile_phone_memory", "condition") and pr.get("vl")), "")
-            photo = next((f"https://kufar.by{img['path']}" for img in (ad.get("images") or []) if isinstance(img, dict) and img.get("path")), None)
-            res.append({"id": aid, "title": ad.get("subject", "Без названия"), "price": p_str, "extra": extra, "url": ad.get("ad_link", f"https://kufar.by{aid}"), "photo": photo})
-        return res
+        items = [parse_kufar_ad(ad) for ad in r.json().get("ads", [])]
+        return [x for x in items if x]
     except Exception as e:
         logging.error(f"Kufar err: {e}")
         return []
-
 async def fetch_vinted(session, url):
     try:
         if "vinted.pl" not in str(session.cookies):
@@ -116,7 +105,7 @@ async def cmd_start(m: Message, state: FSMContext):
 @dp.message(F.text == "➕ Добавить поиск")
 async def add_start(m: Message, state: FSMContext):
     await state.set_state(AddSearch.waiting_url)
-    await m.answer("🔗 Отправь ссылку с Kufar.by или Vinted.pl (обязательно выбери на сайте сортировку «Сначала новые»):")
+    await m.answer("🔗 Отправь ссылку с Kufar.by или Vinted.pl (обязательно с сортировкой «Сначала новые»):")
 
 @dp.message(AddSearch.waiting_url)
 async def add_url(m: Message, state: FSMContext):
@@ -134,7 +123,7 @@ async def add_title(m: Message, state: FSMContext):
     data = await state.get_data()
     await m.answer("⏳ Проверяю ссылку...")
     async with AsyncSession(impersonate="chrome124") as s:
-        items = await (fetch_kufar(s, data["url"]) if data["platform"] == "kufar" else fetch_vinted(s, data["url"]))
+        items = await (fetch_kufar(data["url"]) if data["platform"] == "kufar" else fetch_vinted(s, data["url"]))
     if not items:
         await state.clear()
         await m.answer("⚠️ По этой ссылке не нашлось объявлений. Проверь ссылку и попробуй снова.", reply_markup=main_kb())
@@ -143,12 +132,7 @@ async def add_title(m: Message, state: FSMContext):
     supabase.table("parser_links").insert({"user_id": m.from_user.id, "platform": data["platform"], "title": title, "original_url": data["url"], "last_item_id": seen, "is_active": True}).execute()
     await state.clear()
     first = next(iter(items))
-    await m.answer(
-        f"✅ Поиск «{title}» добавлен!\n"
-        f"Актуальный верхний лот сейчас:\n📌 {first['title']} — {first['price']}\n\n"
-        f"Теперь буду присылать только новые объявления!",
-        reply_markup=main_kb()
-    )
+    await m.answer(f"✅ Поиск «{title}» добавлен!\nВерхний лот сейчас:\n📌 {first['title']} — {first['price']}\n\nБуду присылать только новые!", reply_markup=main_kb())
 
 @dp.message(F.text == "📋 Мои поиски")
 async def my_list(m: Message):
@@ -173,47 +157,55 @@ async def del_cb(c: CallbackQuery):
     await c.message.edit_text("✅ Поиск удалён!")
     await c.answer("Удалено")
 
+async def send_lot(session, uid, title, it):
+    ex = f"ℹ️ {it['extra']}\n" if it.get("extra") else ""
+    cap = f"🔥 Новый лот | {title}\n\n📌 {it['title']}\n💰 {it['price']}\n{ex}🔗 {it['url']}"
+    if it["photo"]:
+        try:
+            ir = await session.get(it["photo"], timeout=10)
+            if ir.status_code == 200 and len(ir.content) > 1000:
+                await bot.send_photo(uid, BufferedInputFile(ir.content, "lot.jpg"), caption=cap)
+                return
+        except Exception:
+            pass
+    try:
+        await bot.send_message(uid, cap)
+    except Exception as e:
+        logging.error(f"Send err: {e}")
+
+async def process_link(session, l):
+    items = await (fetch_kufar(l["original_url"]) if l["platform"] == "kufar" else fetch_vinted(session, l["original_url"]))
+    if not items:
+        return
+    seen = set((l["last_item_id"] or "").split(",")) if l["last_item_id"] else set()
+    if not seen:
+        supabase.table("parser_links").update({"last_item_id": ",".join(x["id"] for x in items[:30])}).eq("id", l["id"]).execute()
+        return
+    new_items = [x for x in items if x["id"] not in seen][:3]
+    if not new_items:
+        return
+    for it in reversed(new_items):
+        await send_lot(session, l["user_id"], l["title"], it)
+        await asyncio.sleep(1.5)
+    upd = list(dict.fromkeys([x["id"] for x in items[:30]] + list(seen)))[:100]
+    supabase.table("parser_links").update({"last_item_id": ",".join(upd)}).eq("id", l["id"]).execute()
+
 async def parser_loop():
     await asyncio.sleep(5)
     async with AsyncSession(impersonate="chrome124") as s:
         while True:
             try:
-                for l in (supabase.table("parser_links").select("*").eq("is_active", True).execute().data or []):
-                    items = await (fetch_kufar(s, l["original_url"]) if l["platform"] == "kufar" else fetch_vinted(s, l["original_url"]))
-                    if not items:
-                        continue
-                    seen = set((l["last_item_id"] or "").split(",")) if l["last_item_id"] else set()
-                    if not seen:
-                        supabase.table("parser_links").update({"last_item_id": ",".join(x["id"] for x in items[:30])}).eq("id", l["id"]).execute()
-                        continue
-                    new_items = [x for x in items if x["id"] not in seen][:3]
-                    if new_items:
-                        for it in reversed(new_items):
-                            ex = f"ℹ️ {it['extra']}\n" if it.get("extra") else ""
-cap = f"🔥 Новый лот | {l['title']}\n\n📌 {it['title']}\n💰 {it['price']}\n{ex}🔗 {it['url']}"
-sent = False
-if it["photo"]:
-try:
-ir = await s.get(it["photo"], timeout=10)
-if ir.status_code == 200 and len(ir.content) > 1000:
-await bot.send_photo(l["user_id"], BufferedInputFile(ir.content, "lot.jpg"), caption=cap)
-sent = True
-except Exception:
-pass
-if not sent:
-try:
-await bot.send_message(l["user_id"], cap)
-except Exception as e:
-logging.error(f"Send err: {e}")
-await asyncio.sleep(1.5)
-upd = list(dict.fromkeys([x["id"] for x in items[:30]] + list(seen)))[:100]
-supabase.table("parser_links").update({"last_item_id": ",".join(upd)}).eq("id", l["id"]).execute()
-await asyncio.sleep(random.uniform(1.0, 2.0))
-except Exception as e:
-logging.error(f"Loop err: {e}")
-await asyncio.sleep(30)
+                links = supabase.table("parser_links").select("*").eq("is_active", True).execute().data or []
+                for l in links:
+                    await process_link(s, l)
+                    await asyncio.sleep(random.uniform(1.0, 2.0))
+            except Exception as e:
+                logging.error(f"Loop err: {e}")
+            await asyncio.sleep(30)
+
 async def main():
-asyncio.create_task(parser_loop())
-await dp.start_polling(bot)
-if name == "main":
-asyncio.run(main())
+    asyncio.create_task(parser_loop())
+    await dp.start_polling(bot)
+
+if __name__ == "__main__":
+    asyncio.run(main())
