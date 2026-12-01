@@ -192,7 +192,7 @@ async def process_link(session, l):
         return
     seen = set((l["last_item_id"] or "").split(",")) if l["last_item_id"] else set()
     if not seen:
-        supabase.table("parser_links").update({"last_item_id": ",".join(x["id"] for x in items[:30])}).eq("id", l["id"]).execute()
+        supabase.table("parser_links").update({"last_item_id": ",".join(x["id"] for x in items)}).eq("id", l["id"]).execute()
         return
     new_items = [x for x in items if x["id"] not in seen][:3]
     if not new_items:
@@ -200,7 +200,7 @@ async def process_link(session, l):
     for it in reversed(new_items):
         await send_lot(session, l["user_id"], l["title"], it)
         await asyncio.sleep(1.5)
-    upd = list(dict.fromkeys([x["id"] for x in items[:30]] + list(seen)))[:100]
+    upd = list(dict.fromkeys([x["id"] for x in items] + list(seen)))[:250]
     supabase.table("parser_links").update({"last_item_id": ",".join(upd)}).eq("id", l["id"]).execute()
 
 async def parser_loop():
